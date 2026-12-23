@@ -1,7 +1,7 @@
 // Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
-// $Id$
+// $Id: ce57432c66eb1cbfcb2b25965973c7297f3fb1f0 $
 //
 // Copyright (C) 2006-2026 by The Odamex Team.
 //
@@ -80,6 +80,7 @@ class FriendsTab;
 class PartyTab;
 class PartyChatPanel;
 class PlayersTab;
+class ProfileTab;
 class wxButton;
 class wxTaskBarIcon;
 class wxIconizeEvent;
@@ -269,6 +270,9 @@ protected:
 	// Players tab — an XRC-subclassed PlayersTab: blocked players (with Unblock)
 	// and, once matchmaking lands, recently-played-with players.
 	PlayersTab* m_PlayersTab;
+
+	// Profile tab: the signed-in player's career totals and match history.
+	ProfileTab* m_ProfileTab;
 
 	// The collapsible social UI: the right-side panel hosts the Party/Friends
 	// notebook; the bottom strip is the party chat. Both are toggled together by

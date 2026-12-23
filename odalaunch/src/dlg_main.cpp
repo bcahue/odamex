@@ -1,7 +1,7 @@
 // Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
-// $Id$
+// $Id: 2ca78868b35bae04ade4ef2134d7daa10fefd56b $
 //
 // Copyright (C) 2006-2026 by The Odamex Team.
 //
@@ -96,6 +96,7 @@
 #include "party_tab.h"
 #include "party_chat_panel.h"
 #include "players_tab.h"
+#include "profile_tab.h"
 
 using namespace odalpapi;
 
@@ -312,6 +313,10 @@ dlgMain::dlgMain(wxWindow* parent, wxWindowID id)
 	m_PlayersTab = XRCCTRL(*this, "Id_PnlPlayersTab", PlayersTab);
 	if(m_PlayersTab)
 		m_PlayersTab->PostInit();
+
+	m_ProfileTab = XRCCTRL(*this, "Id_PnlProfileTab", ProfileTab);
+	if(m_ProfileTab)
+		m_ProfileTab->PostInit();
 
 	// The collapsible social UI: the right-side Party/Friends panel and the bottom
 	// party-chat strip. Both stay hidden until the "Party" toolbar button shows
@@ -1082,6 +1087,11 @@ void dlgMain::OnProcessTerminate(wxProcessEvent& event)
 		m_TicketRefresher->Stop();
 		m_TicketRefresher.reset();
 	}
+
+	// A game just exited: pick up any match it recorded. (The server uploads
+	// at match end; if the player quit mid-match, Refresh on the tab later.)
+	if(m_ProfileTab)
+		m_ProfileTab->Reload();
 }
 
 // Posts a message from the main thread to the monitor thread
@@ -2397,9 +2407,14 @@ void dlgMain::UpdateAccountStatus()
 			m_FriendsTab->SetController(m_Social.get());
 		if(m_PlayersTab)
 			m_PlayersTab->SetController(m_Social.get());
+		if(m_ProfileTab)
+			m_ProfileTab->SetController(m_Social.get());
 		if(m_PartyChatPanel)
 			m_PartyChatPanel->SetController(m_Social.get());
 		m_Social->Start();
+		// After Start(): the controller's REST worker drops work queued before it runs.
+		if(m_ProfileTab)
+			m_ProfileTab->Reload();
 		UpdateSocialPanels(true);
 		UpdatePartyLeaveButton();
 	}
@@ -2413,6 +2428,8 @@ void dlgMain::UpdateAccountStatus()
 			m_FriendsTab->SetController(nullptr);
 		if(m_PlayersTab)
 			m_PlayersTab->SetController(nullptr);
+		if(m_ProfileTab)
+			m_ProfileTab->SetController(nullptr);
 		if(m_PartyChatPanel)
 			m_PartyChatPanel->SetController(nullptr);
 		m_Social->Stop();

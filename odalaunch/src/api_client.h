@@ -53,6 +53,11 @@ class ApiClient
 	Response GetGlobalChatHistory();
 	Response GetParticipants();
 
+	// Profile (self only).
+	Response GetMyProfile();
+	Response GetMyMatches(int page, int pageSize);
+	Response GetMyMatchDetail(long long matchId);
+
 	// Mutations.
 	Response SendFriendRequest(const std::string& targetSubject);
 	Response SendFriendRequestByUsername(const std::string& username);

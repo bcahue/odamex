@@ -672,6 +672,106 @@
               </object>
             </object>
           </object>
+          <object class="notebookpage">
+            <label>Profile</label>
+            <object class="wxPanel" subclass="ProfileTab" name="Id_PnlProfileTab">
+              <object class="wxBoxSizer">
+                <orient>wxVERTICAL</orient>
+                <object class="sizeritem">
+                  <flag>wxEXPAND|wxLEFT|wxRIGHT|wxTOP</flag>
+                  <border>6</border>
+                  <object class="wxBoxSizer">
+                    <orient>wxHORIZONTAL</orient>
+                    <object class="sizeritem">
+                      <flag>wxALIGN_CENTER_VERTICAL</flag>
+                      <option>1</option>
+                      <object class="wxStaticText" name="Id_ProfileName">
+                        <label>Profile</label>
+                      </object>
+                    </object>
+                    <object class="sizeritem">
+                      <flag>wxALIGN_CENTER_VERTICAL</flag>
+                      <object class="wxButton" name="Id_ProfileRefresh">
+                        <label>Refresh</label>
+                      </object>
+                    </object>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <flag>wxEXPAND|wxLEFT|wxRIGHT|wxTOP</flag>
+                  <border>6</border>
+                  <object class="wxStaticText" name="Id_ProfileInfo">
+                    <label>Sign in to view your profile and match history.</label>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <flag>wxLEFT|wxRIGHT|wxTOP</flag>
+                  <border>6</border>
+                  <object class="wxStaticText" name="Id_ProfileCareerHeader">
+                    <label>Career</label>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <flag>wxEXPAND|wxALL</flag>
+                  <border>4</border>
+                  <object class="wxListCtrl" name="Id_ProfileSummary" subclass="wxAdvancedListCtrl">
+                    <size>-1,130</size>
+                    <style>wxLC_REPORT|wxLC_SINGLE_SEL</style>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <flag>wxEXPAND|wxLEFT|wxRIGHT|wxTOP</flag>
+                  <border>6</border>
+                  <object class="wxBoxSizer">
+                    <orient>wxHORIZONTAL</orient>
+                    <object class="sizeritem">
+                      <flag>wxALIGN_CENTER_VERTICAL</flag>
+                      <option>1</option>
+                      <object class="wxStaticText" name="Id_ProfileHistoryHeader">
+                        <label>Match history</label>
+                      </object>
+                    </object>
+                    <object class="sizeritem">
+                      <flag>wxALIGN_CENTER_VERTICAL|wxRIGHT</flag>
+                      <border>6</border>
+                      <object class="wxStaticText" name="Id_ProfileHistoryCount">
+                        <label></label>
+                      </object>
+                    </object>
+                    <object class="sizeritem">
+                      <flag>wxALIGN_CENTER_VERTICAL</flag>
+                      <object class="wxButton" name="Id_ProfileMore">
+                        <label>Load more</label>
+                      </object>
+                    </object>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <option>2</option>
+                  <flag>wxEXPAND|wxALL</flag>
+                  <border>4</border>
+                  <object class="wxListCtrl" name="Id_ProfileMatches" subclass="wxAdvancedListCtrl">
+                    <style>wxLC_REPORT|wxLC_SINGLE_SEL</style>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <flag>wxEXPAND|wxLEFT|wxRIGHT|wxTOP</flag>
+                  <border>6</border>
+                  <object class="wxStaticText" name="Id_ProfileScoreHeader">
+                    <label>Scoreboard</label>
+                  </object>
+                </object>
+                <object class="sizeritem">
+                  <option>1</option>
+                  <flag>wxEXPAND|wxALL</flag>
+                  <border>4</border>
+                  <object class="wxListCtrl" name="Id_ProfileScoreboard" subclass="wxAdvancedListCtrl">
+                    <style>wxLC_REPORT|wxLC_SINGLE_SEL</style>
+                  </object>
+                </object>
+              </object>
+            </object>
+          </object>
                 </object>
               </object>
               <object class="sizeritem">

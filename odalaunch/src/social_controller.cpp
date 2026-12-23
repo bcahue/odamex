@@ -519,6 +519,51 @@ void SocialController::SendFriendRequestByUsername(
 	});
 }
 
+namespace
+{
+SocialController::RestResult ToRest(const ApiClient::Response& r)
+{
+	SocialController::RestResult out;
+	out.ok = r.ok;
+	out.status = r.status;
+	out.body = r.body;
+	return out;
+}
+} // namespace
+
+void SocialController::FetchProfile(
+    int pageSize, std::function<void(RestResult profile, RestResult matches)> done)
+{
+	Enqueue([this, pageSize, done = std::move(done)] {
+		RestResult profile = ToRest(m_api->GetMyProfile());
+		RestResult matches = ToRest(m_api->GetMyMatches(1, pageSize));
+		if (done)
+			Marshal([done, profile = std::move(profile), matches = std::move(matches)] {
+				done(profile, matches);
+			});
+	});
+}
+
+void SocialController::FetchMyMatches(int page, int pageSize,
+                                      std::function<void(RestResult matches)> done)
+{
+	Enqueue([this, page, pageSize, done = std::move(done)] {
+		RestResult matches = ToRest(m_api->GetMyMatches(page, pageSize));
+		if (done)
+			Marshal([done, matches = std::move(matches)] { done(matches); });
+	});
+}
+
+void SocialController::FetchMatchDetail(long long matchId,
+                                        std::function<void(RestResult match)> done)
+{
+	Enqueue([this, matchId, done = std::move(done)] {
+		RestResult match = ToRest(m_api->GetMyMatchDetail(matchId));
+		if (done)
+			Marshal([done, match = std::move(match)] { done(match); });
+	});
+}
+
 void SocialController::AcceptRequest(long long requestId)
 {
 	Enqueue([this, requestId] {

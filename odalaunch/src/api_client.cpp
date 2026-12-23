@@ -135,6 +135,26 @@ ApiClient::Response ApiClient::GetParticipants()
 	return Send("GET", "/api/chat/global/participants", std::string());
 }
 
+// ---- profile ----
+
+ApiClient::Response ApiClient::GetMyProfile()
+{
+	return Send("GET", "/api/profile/me", std::string());
+}
+
+ApiClient::Response ApiClient::GetMyMatches(int page, int pageSize)
+{
+	return Send("GET",
+	            wxString::Format("/api/profile/me/matches?page=%d&pageSize=%d", page, pageSize),
+	            std::string());
+}
+
+ApiClient::Response ApiClient::GetMyMatchDetail(long long matchId)
+{
+	return Send("GET", "/api/profile/me/matches/" + wxString::FromUTF8(std::to_string(matchId)),
+	            std::string());
+}
+
 // ---- mutations ----
 
 ApiClient::Response ApiClient::SendFriendRequest(const std::string& targetSubject)

@@ -88,6 +88,19 @@ class SocialController
 	void Block(const std::string& subject);
 	void Unblock(const std::string& subject);
 
+	// Profile reads (REST, worker thread). `done` runs on the UI thread with the
+	// raw HTTP outcome; the Profile tab owns parsing. FetchProfile pulls the
+	// career summary and the first page of match history in one round.
+	struct RestResult
+	{
+		bool ok = false;
+		int status = 0;
+		std::string body;
+	};
+	void FetchProfile(int pageSize, std::function<void(RestResult profile, RestResult matches)> done);
+	void FetchMyMatches(int page, int pageSize, std::function<void(RestResult matches)> done);
+	void FetchMatchDetail(long long matchId, std::function<void(RestResult match)> done);
+
 	// Party actions (all over the hub). `done` (where present) is marshalled to
 	// the UI thread with the outcome + a user-facing message.
 	void InviteToParty(const std::string& subject,
