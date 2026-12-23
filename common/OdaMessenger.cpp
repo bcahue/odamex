@@ -1,8 +1,6 @@
 // Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
-// $Id$
-//
 // Copyright (C) 2026 by Jim Thoenen.
 //
 // This program is free software; you can redistribute it and/or
@@ -29,16 +27,11 @@ EXTERN_CVAR (log_packetdebug)
 
 //  -------------- Receiving functions --------------
 
-MessageResultEnum OdaMessenger::Receive(buf_t& io_rawBuf)
+MessageResultEnum OdaMessenger::Receive(int i_currentTic, buf_t& io_rawBuf)
 {
 	const PacketHeaderType header {io_rawBuf};
 
 	m_immediateReceiveBuffer.clear();
-
-	if (m_sender.GetMode() == SequenceSender::CRITICAL_FAILURE)
-	{
-		return MessageResultEnum::ABORT;
-	}
 
 	// If somehow we've overflowed on header decode, just shrug, discard, and move on.
 	if (io_rawBuf.overflowed)
@@ -81,8 +74,27 @@ MessageResultEnum OdaMessenger::Receive(buf_t& io_rawBuf)
 	// Can't look beyond the end of the message.  Discard and move on if it's that bad.
 	if (fullSize < startOfReliableData + header.reliableSize)   // note: reliableSize is unsigned
 	{
+		PrintFmt(PRINT_WARNING, "Buffer size ({}) and header + reliable size ({}) mismatch\n",
+		         fullSize,
+		         startOfReliableData + header.reliableSize);
 		return MessageResultEnum::ABORT;
 	}
+
+	// Sanity check: The echoed destinationTic simply cannot be > current tic.
+	//               Note that it CAN be from the current tic in some conditions, namely ones in which we
+	//               do an immediate packet send to a client in the course to processing messages from it,
+	//               but then we go on to service other clients, but before we finish, the previous client
+	//               has finished ticking and already has its response to us, echoing back the tic that
+	//               we're still working on.
+	if (header.destinationTic > i_currentTic)
+	{
+		PrintFmt(PRINT_WARNING, "Packet claims to be responding to something from our own future. now: {}, packet: {}\n",
+		         i_currentTic,
+		         header.destinationTic);
+		return MessageResultEnum::ABORT;
+	}
+
+	m_mostRecentEchoedTic = std::max(m_mostRecentEchoedTic, header.destinationTic);
 
 	if (header.reliableSize)
 	{
@@ -212,7 +224,7 @@ MessageResultEnum OdaMessenger::Receive(buf_t& io_rawBuf)
 
 bool OdaMessenger::NextReceivedPacket(buf_t& io_rawBuf)
 {
-	if (m_isBitBucket or m_sender.GetMode() == SequenceSender::CRITICAL_FAILURE)
+	if (m_isBitBucket)
 	{
 		return false;
 	}
@@ -303,6 +315,21 @@ size_t OdaMessenger::PackAsUnreliable(Packet& io_packet, const buf_t& messageBuf
 	return io_packet.AddUnreliableMessage(messageBuf);
 }
 
+bool OdaMessenger::CheckForCriticalTimeout(int i_currentTic)
+{
+	if (m_criticalSequenceTimeoutInTics > 0)
+	{
+		if (const SequenceQueueEntryType* oldestOutgoingUnackedEntry = m_sender.IterateUnackedPackets().Next())
+		{
+			if (i_currentTic > oldestOutgoingUnackedEntry->header.originatorTic + m_criticalSequenceTimeoutInTics)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void OdaMessenger::StartTicSend(int i_currentTic)
 {
 	// Once a second, recalculate the budget to incorporate any changes made to maxRate.
@@ -351,16 +378,9 @@ MessageResultEnum OdaMessenger::SendStandard(int i_currentTic, const netadr_t& i
 
 	// Before doing anything, judge whether or not the client has become dangerously
 	// non-responsive, and abort if so.
-	if (m_criticalSequenceTimeoutInTics > 0)
+	if (CheckForCriticalTimeout(i_currentTic))
 	{
-		if (SequenceQueueEntryType* oldestOutgoingUnackedEntry = m_sender.IterateUnackedPackets().Next())
-		{
-			if (i_currentTic > oldestOutgoingUnackedEntry->header.originatorTic + m_criticalSequenceTimeoutInTics)
-			{
-				m_sender.SetMode(SequenceSender::CRITICAL_FAILURE);
-				return MessageResultEnum::ABORT;
-			}
-		}
+		return MessageResultEnum::ABORT;
 	}
 
 	// Now send reliables, padded out to MAX_UDP_SIZE-ish with non-reliable best-effort messages.
@@ -445,11 +465,25 @@ MessageResultEnum OdaMessenger::SendStandard(int i_currentTic, const netadr_t& i
 	return m_byteBudget > 0 ? MessageResultEnum::ACCEPT : MessageResultEnum::DEFER;
 }
 
-void OdaMessenger::EndTicSend()
+void OdaMessenger::EndTicSend(int i_currentTic)
 {
 	m_lastSendSize = std::max(0, m_currentTicStartingBudget - m_byteBudget);
 
-	const int reliableOverloadAdjustment = m_bytesSentWithReliability > m_reliableOverloadThreshold ? 1 : -1;
+	bool isOldestTooOld = false;
+	if (m_mostRecentEchoedTic >= 0)
+	{
+		if (auto averageRTT = m_averageHeaderRoundTripTics.Update(i_currentTic - m_mostRecentEchoedTic))
+		{
+			const int STARVED_FOR_ACKS_THRESHOLD = 3;
+			if (const SequenceQueueEntryType* oldestUnacked = m_sender.IterateUnackedPackets().Next())
+			{
+				isOldestTooOld = (i_currentTic - oldestUnacked->header.originatorTic > (*averageRTT + STARVED_FOR_ACKS_THRESHOLD));
+			}
+		}
+	}
+
+	const bool reliableExceedsBandwidthThreshold = m_bytesSentWithReliability > m_reliableOverloadThreshold;
+	const int reliableOverloadAdjustment = reliableExceedsBandwidthThreshold or isOldestTooOld ? 1 : -1;
 
 	m_reliableOverloadCount = std::max(0, std::min(m_reliableOverloadCount + reliableOverloadAdjustment, 10));
 }

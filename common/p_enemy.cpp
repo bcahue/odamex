@@ -1,8 +1,6 @@
 // Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
-// $Id$
-//
 // Copyright (C) 1993-1996 by id Software, Inc.
 // Copyright (C) 2006-2026 by The Odamex Team.
 //
@@ -70,6 +68,7 @@ EXTERN_CVAR(co_friend_helpertype)
 EXTERN_CVAR(co_friend_playerhelpers)
 EXTERN_CVAR(co_archvilefirefix)
 EXTERN_CVAR(co_zdoomfriendtargeting)
+EXTERN_CVAR(co_realactorheight)
 
 #ifdef CLIENT_APP
 EXTERN_CVAR(cl_showfriends)
@@ -427,10 +426,14 @@ bool P_Move (AActor *actor, int dropoff = 0)
 	if (actor->movedir == DI_NODIR)
 		return false;
 
+	const bool allowMonsterFall = co_zdoomphys or co_realactorheight;
+
 	// [RH] Instead of yanking non-floating monsters to the ground,
 	// let gravity drop them down, unless they're moving down a step.
-	if (co_zdoomphys && !(actor->flags & MF_NOGRAVITY) && actor->z > actor->floorz
-		&& !(actor->flags2 & MF2_ONMOBJ))
+	if (allowMonsterFall
+	     and not (actor->flags & MF_NOGRAVITY)
+	     and actor->z > actor->floorz
+	     and not (actor->flags2 & MF2_ONMOBJ))
 	{
 		if (actor->z > actor->floorz + 24*FRACUNIT)
 		{
@@ -490,7 +493,7 @@ bool P_Move (AActor *actor, int dropoff = 0)
 				actor->z -= FLOATSPEED;
 
 			// [RH] Check to make sure there's nothing in the way of the float
-			if (P_TestMobjZ(actor))
+			if (not P_TestMobjZ(actor))
 			{
 				actor->flags |= MF_INFLOAT;
 				return true;
@@ -523,7 +526,9 @@ bool P_Move (AActor *actor, int dropoff = 0)
 		actor->flags &= ~MF_INFLOAT;
 	}
 
-	if (!(actor->flags & MF_FLOAT) && !felldown && !co_zdoomphys)
+	if (not (actor->flags & MF_FLOAT)
+	    and not felldown
+	    and not allowMonsterFall)
 		actor->z = actor->floorz;
 
 	return true;
@@ -2555,7 +2560,14 @@ void A_VileAttack (AActor *actor)
 
 	S_Sound (actor, CHAN_WEAPON, "vile/stop", 1, ATTN_NORM);
 	P_DamageMobj(actor->target, actor, actor, 20, MOD_VILEFIRE);
-	actor->target->momz = 1000*FRACUNIT/actor->target->info->mass;
+
+	if (serverside)
+	{
+		// Impulse aka transferred momentum:   (mass * velocity.  Also calculates as Force * time.)
+		const fixed_t ARCHVILE_BLAST_IMPULSE = 1000 * FRACUNIT;
+
+		actor->target->momz = ARCHVILE_BLAST_IMPULSE / actor->target->info->mass;   // Divide out mass to get velocity.
+	}
 
 	an = actor->angle >> ANGLETOFINESHIFT;
 
@@ -4193,5 +4205,3 @@ void A_LineEffect(AActor* mo)
 		}
 	}
 }
-
-VERSION_CONTROL (p_enemy_cpp, "$Id$")

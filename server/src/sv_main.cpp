@@ -1,8 +1,6 @@
 // Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
-// $Id$
-//
 // Copyright (C) 2000-2006 by Sergey Makovkin (CSDoom .62).
 // Copyright (C) 2006-2026 by The Odamex Team.
 //
@@ -87,13 +85,16 @@
 
 #include "clc_message.h"
 #include "svc_message.h"
+#include "g_deathspot.h"
+#include "g_keepweapons.h"
+#include "msg_pack.h"
 #include "msg_parse.h"
 
 extern void G_DeferedInitNew (const OLumpName& mapname);
 extern level_locals_t level;
 
 constexpr int MAX_HIDDEN_MOBJ_UPDATES = 160;
-
+constexpr int MOTD_SECS = 6;
 
 // Unnatural Level Progression.  True if we've used 'map' or another command
 // to switch to a specific map out of order, otherwise false.
@@ -110,7 +111,7 @@ bool step_mode = false;
 
 std::set<byte> free_player_ids;
 
-bool keysfound[NUMCARDS];		// Ch0wW : Found keys
+std::array<bool, NUMCARDS> keysfound;   // Ch0wW
 
 // General server settings
 EXTERN_CVAR(sv_motd)
@@ -140,7 +141,8 @@ Players::iterator SV_RemoveDisconnectedPlayer(Players::iterator it);
 void P_PlayerLeavesGame(player_t* player);
 bool P_LineSpecialMovesSector(short special);
 
-void SV_UpdateShareKeys(player_t& player);
+void SV_UpdateShareKeys(std::optional<uint32_t> optionalPickupPlayerId = std::nullopt);
+
 std::string SV_BuildKillsDeathsStatusString(const player_t& player);
 std::string V_GetTeamColor(UserInfo userinfo);
 
@@ -232,7 +234,7 @@ CVAR_FUNC_IMPL (sv_maxplayersperteam)
 				if (normalcount > var)
 				{
 					SV_SetPlayerSpec(player, true);
-					SV_PlayerPrintFmt(player.id, PRINT_HIGH, "Active player limit reduced. You are now a spectator!\n");
+					SV_PlayerPrintFmt(PRINT_HIGH, player.id, "Active player limit reduced. You are now a spectator!\n");
 				}
 			}
 		}
@@ -262,18 +264,21 @@ EXTERN_CVAR (g_lives)
 // Private server settings
 CVAR_FUNC_IMPL (join_password)
 {
-	if (strlen(var.cstring()))
-		PrintFmt("Join password set.");
-	else
+	if (var.str().empty())
 		PrintFmt("Join password cleared.");
+	else
+		PrintFmt("Join password set.");
 }
 
 CVAR_FUNC_IMPL (rcon_password) // Remote console password.
 {
-	if(strlen(var.cstring()) < 5)
+	static constexpr size_t MIN_PASSWORD_LENGTH = 5;
+	if(var.str().length() < MIN_PASSWORD_LENGTH)
 	{
-		if(!strlen(var.cstring()))
+		if(var.str().empty())
+		{
 			PrintFmt("RCON password cleared.");
+		}
 		else
 		{
 			PrintFmt("RCON password must be at least 5 characters.");
@@ -294,15 +299,10 @@ CVAR_FUNC_IMPL(sv_sharekeys)
 {
 	if (var)
 	{
-		// Refresh it to everyone
-		for (auto& player : players) {
-			SV_UpdateShareKeys(player);
-		}
+		// Refresh all keys to everyone
+		SV_UpdateShareKeys();
 	}
 }
-
-client_c clients;
-
 
 #define CLIENT_TIMEOUT 65 // 65 seconds
 
@@ -708,7 +708,7 @@ namespace
 				auto iter = m_deadEndMessengers.find(address);
 				if (iter != m_deadEndMessengers.end())
 				{
-					const MessageResultEnum receiveResult = iter->second.messenger->Receive(packetBuffer);
+					const MessageResultEnum receiveResult = iter->second.messenger->Receive(gametic, packetBuffer);
 
 					if (receiveResult != MessageResultEnum::ABORT)
 					{
@@ -789,7 +789,7 @@ static bool SV_HandleDepartingMessengerPacket(int currentTic, const netadr_t& ad
 
 /// This function handles the case where a client needs to be dropped and we're not counting on it
 /// to acknowledge anything - we know it's going to be unresponsive.
-static void SV_DropClientUngracefully(player_t& playerRef, const char* disconnectPrintVerb)
+void SV_DropClientUngracefully(player_t& playerRef, const char* disconnectPrintVerb)
 {
 	if (validplayer(playerRef) and playerRef.playerstate != PST_DISCONNECT)
 	{
@@ -961,6 +961,8 @@ Players::iterator SV_RemoveDisconnectedPlayer(Players::iterator it)
 	free_player_ids.insert(player_id);
 
 	Unlag::getInstance().unregisterPlayer(player_id);
+	DeathSpotManager::getInstance().eraseDeathSpot(player_id);
+	KeepWeaponsManager::getInstance().eraseLoadout(player_id);
 
 	// update tracking cvar
 	sv_clientcount.ForceSet(players.size());
@@ -992,7 +994,7 @@ void SV_GetPackets()
 		}
 		else
 		{
-			const MessageResultEnum receiveResult = player.client.messenger->Receive(::net_message);
+			const MessageResultEnum receiveResult = player.client.messenger->Receive(gametic, ::net_message);
 			if (receiveResult != MessageResultEnum::ABORT)
 			{
 				player.client.last_received = gametic;
@@ -1003,25 +1005,25 @@ void SV_GetPackets()
 }
 
 // Print a midscreen message to a client
-void SV_MidPrint(const char* msg, player_t* p, int msgtime)
+void SV_MidPrint(const std::string& msg, player_t* p, int msgtime)
 {
 	client_t* cl = &p->client;
 
 	cl->messenger->Reliable().Write (SVC_MidPrint(msg, msgtime));
 }
 
-void SV_BasePrint(client_t* cl, const int printlevel, const std::string& str)
+void SV_BasePrint(client_t* cl, const printlevel_t printlevel, const std::string& str)
 {
 	cl->messenger->Reliable().Write (SVC_Print(static_cast<printlevel_t>(printlevel), str));
 }
 
-void SV_BasePrintAllPlayers(const int printlevel, const std::string& str)
+void SV_BasePrintAllPlayers(const printlevel_t printlevel, const std::string& str)
 {
 	for (auto& player : players)
 		player.client.messenger->Reliable().Write (SVC_Print(static_cast<printlevel_t>(printlevel), str));
 }
 
-void SV_BasePrintButPlayer(const int printlevel, const int player_id, const std::string& str)
+void SV_BasePrintButPlayer(const printlevel_t printlevel, const int player_id, const std::string& str)
 {
 	for (auto& player : players)
 	{
@@ -1389,7 +1391,7 @@ void SV_ForceSetTeam (player_t &who, team_t team)
 	client_t *cl = &who.client;
 
 	who.userinfo.team = team;
-	PrintFmt(PRINT_HIGH, "Forcing {} to {} team\n", who.userinfo.netname.c_str(), team == TEAM_NONE ? "NONE" : V_GetTeamColor(team).c_str());
+	PrintFmt(PRINT_HIGH, "Forcing {} to {} team\n", who.userinfo.netname, team == TEAM_NONE ? "NONE"sv : V_GetTeamColor(team));
 
 	cl->messenger->Reliable().Write (SVC_ForceTeam(team));
 }
@@ -1887,7 +1889,7 @@ void SV_UpdateMovingSectors(player_t &player)
 //
 void SV_SendGametic(client_t& client)
 {
-	client.messenger->HighPriority().Write( SVC_ServerGametic(gametic,
+	client.messenger->HighPriority().Write( SVC_ServerGametic(client.messenger->GetCurrentReceivedRemoteTic(),
 	                                                          client.messenger->GetPendingAckCount(),
 	                                                          client.messenger->GetReliableOverloadCount()));
 }
@@ -2109,8 +2111,6 @@ void SV_UpdateSecret(sector_t& sector, player_t &player)
 //  Sends server setting info
 //
 
-void SV_SendPackets(void);
-
 static void SendServerSettings(player_t& pl)
 {
 	client_t* cl = &pl.client;
@@ -2137,9 +2137,9 @@ static void SendServerSettings(player_t& pl)
 //
 //  Sends server settings to clients when changed
 //
-void SV_ServerSettingChange()
+void SV_ServerSettingChange(bool force)
 {
-	if (gamestate != GS_LEVEL)
+	if (gamestate != GS_LEVEL and not force)
 	{
 		return;
 	}
@@ -2199,7 +2199,7 @@ bool SV_CheckClientVersion(client_t *cl, Players::iterator it)
 	// GhostlyDeath -- boot em
 	if (!AllowConnect)
 	{
-		std::string msg = VersionMessage(GAMEVER, GameVer, ::sv_email.cstring());
+		std::string msg = VersionMessage(GAMEVER, GameVer, ::sv_email.str());
 		if (msg.empty())
 		{
 			// Failsafe.
@@ -2249,7 +2249,7 @@ static void SV_DisconnectOldClient()
 	int cl_maj, cl_min, cl_pat;
 	BREAKVER(GameVer, cl_maj, cl_min, cl_pat);
 
-	std::string msg = VersionMessage(GAMEVER, GameVer, ::sv_email.cstring());
+	std::string msg = VersionMessage(GAMEVER, GameVer, ::sv_email.str());
 	if (msg.empty())
 	{
 		// Failsafe.
@@ -2270,7 +2270,7 @@ static void SV_DisconnectOldClient()
 
 	MSG_WriteByte(&smallbuf, old_svc_print);
 	MSG_WriteByte(&smallbuf, old_PRINT_HIGH);
-	MSG_WriteString(&smallbuf, msg.c_str());
+	MSG_WriteString(&smallbuf, msg);
 
 	MSG_WriteByte(&smallbuf, old_svc_disconnect);
 
@@ -2409,7 +2409,7 @@ void SV_ConnectClient()
 
 	// Check if the user entered a good password (if any)
 	std::string passhash = MSG_ReadString();
-	if (strlen(join_password.cstring()) && MD5SUM(join_password.cstring()) != passhash)
+	if (not join_password.str().empty() and MD5SUM(join_password.str()) != passhash)
 	{
 		PrintFmt("{} disconnected (password failed).\n", NET_AdrToString(net_from));
 
@@ -2578,7 +2578,7 @@ void SV_ConnectClient2(player_t& player)
 	SV_SendPlayerQueuePositions(&player, true);
 
 	// Send out the server's MOTD.
-	SV_MidPrint(sv_motd.cstring(), &player, 6);
+	SV_MidPrint(sv_motd.str(), &player, MOTD_SECS);
 }
 
 
@@ -3298,7 +3298,7 @@ void SV_UpdateMissiles(player_t& player, const std::vector<player_t::ActorDistan
 
 	if (isHyperAware)
 	{
-		player.client.messenger->BestEffort().Write( SVC_UpdateMobjWithMode(*mo));
+		player.client.messenger->BestEffort().Write( SVC_UpdateMobj(*mo));
 	}
 	else
 	{
@@ -3322,7 +3322,7 @@ void SV_UpdateMissiles(player_t& player, const std::vector<player_t::ActorDistan
 					break;
 
 				default:
-					player.client.messenger->BestEffort().Write( SVC_UpdateMobjWithMode(*mo));
+					player.client.messenger->BestEffort().Write( SVC_UpdateMobj(*mo));
 					break;
 			}
 		}
@@ -3332,6 +3332,13 @@ void SV_UpdateMissiles(player_t& player, const std::vector<player_t::ActorDistan
 namespace
 {
 
+	struct ArmedMobjInfoType
+	{
+		AActor* mobjPtr     { nullptr };
+		bool    isTeleport  { false };
+	};
+	std::unordered_map<uint32_t, ArmedMobjInfoType, std::identity> s_armedMobjs;
+
 enum class TransportEnum
 {
 	AUTO,
@@ -3339,7 +3346,7 @@ enum class TransportEnum
 	RELIABLE
 };
 
-void WriteMobjMessageToPlayer(const odaproto::svc::UpdateMobjWithMode& message, player_t& player, AwarenessEnum awareness, TransportEnum transport)
+void WriteMobjMessageToPlayer(const google::protobuf::Message& message, player_t& player, AwarenessEnum awareness, TransportEnum transport)
 {
 	MessageQueue& fullAwareQueue = transport == TransportEnum::BEST_EFFORT ? player.client.messenger->BestEffort()
 	                                                                       : player.client.messenger->Reliable();
@@ -3368,7 +3375,7 @@ void ImmediateUpdateMobj(AActor& mobj, TransportEnum transport)
 	if (mobj.player)
 		return;
 
-	auto message = SVC_UpdateMobjWithMode(mobj);
+	auto message = SVC_UpdateMobj(mobj);
 
 	for (auto& player : players)
 	{
@@ -3384,18 +3391,30 @@ void ImmediateUpdateMobj(AActor& mobj, TransportEnum transport)
 void SV_ArmMobj(AActor* mobj)
 {
 	// Don't use this function to update players.
-	if (mobj->player)
+	if (not mobj or mobj->player)
 		return;
 
 	mobj->updatedDuringLocalTic = gametic;
 
-	for (auto& player : players)
-	{
-		if (player.ingame() and SV_IsPlayerAllowedToSee(player, mobj))
-		{
-			player.mobjsToUpdate.insert(mobj->ptr());
-		}
-	}
+	// Use .insert() because it won't overwrite any existing value.  This is because if the mobj is
+	// already indicated for teleport, that must take priority.
+	s_armedMobjs.insert({mobj->netid, ArmedMobjInfoType{ .mobjPtr    = mobj,
+	                                                     .isTeleport = false }});
+}
+
+void SV_ArmMobjForTeleport(AActor* mobj)
+{
+	// Don't use this function to update players.
+	if (not mobj or mobj->player)
+		return;
+
+	mobj->updatedDuringLocalTic = gametic;
+
+	// Use .insert_or_assign() because it should overwrite any existing value.  This is because if
+	// the mobj is already indicated for simple update, it must instead be changed to a teleport,
+	// which is higher priority.
+	s_armedMobjs.insert_or_assign(mobj->netid, ArmedMobjInfoType{ .mobjPtr    = mobj,
+	                                                              .isTeleport = true });
 }
 
 // Update the given actors data immediately, using standard Reliable and Best-effort transports as appropriate.
@@ -3464,12 +3483,8 @@ void SV_UpdateMonsters(player_t& player, AActor *mo)
 	if (mo->flags & MF_CORPSE)
 		return;
 
-	const bool isAMonster = mo->oflags & MFO_MOVESLIKEAMONSTER
-	                        or mo->flags & MF_COUNTKILL
-	                        or mo->type == MT_SKULL;
-
 	// We don't handle updating non-monsters here.
-	if (not isAMonster)
+	if (not mo->IsMonster())
 		return;
 
 	constexpr int MONSTER_UPDATE_RATE_HZ       =  5;
@@ -3492,7 +3507,7 @@ void SV_UpdateMonsters(player_t& player, AActor *mo)
 					break;
 
 				default:
-					player.client.messenger->BestEffort().Write( SVC_UpdateMobjWithMode(*mo));
+					player.client.messenger->BestEffort().Write( SVC_UpdateMobj(*mo));
 					break;
 			}
 		}
@@ -3640,7 +3655,8 @@ void SV_SendPackets()
 	for (auto& player : players)
 	{
 		// Disconnecting players' messengers send their packets via the dead-end messenger collection.
-		if (player.playerstate != PST_DISCONNECT)
+		// Clients that are flushing get handled separately.
+		if (not (player.playerstate == PST_DISCONNECT or player.client.isFlushing))
 		{
 			player.client.messenger->SetCriticalSequenceTimeout(criticalTimeoutInTics);
 
@@ -3658,25 +3674,38 @@ void SV_SendPackets()
 		if (result == MessageResultEnum::ABORT)
 		{
 			player_t& player = future.playerRef.get();
-			PrintFmt(PRINT_WARNING, "Client at {} exceeded critical max send size\n", NET_AdrToString(player.client.address));
-			SV_DropClientUngracefully(player, "timed out");
+			DPrintFmt("Client at {} exceeded critical max send size: Flushing...\n", NET_AdrToString(player.client.address));
+			player.client.isFlushing = true;
 		}
 	}
 }
 
-void SV_SendPlayerStateUpdate(client_t* client, player_t* player)
+//
+// SendPlayerState - Send information about a player to another client.
+//
+void SV_SendPlayerState(MessageQueue& outgoingQueue, client_t& client, player_t& player)
 {
-	if (!client || !player || !player->mo)
+	if (not player.mo)
 		return;
 
-	if (client != &player->client)
+	if (&client != &player.client)
 	{
-		client->messenger->HighPriority().Write( SVC_PlayerState(*player));
+		outgoingQueue.Write( SVC_PlayerState(player));
 	}
 	else
 	{
-		client->messenger->Reliable().Write (SVC_PlayerInfo(*player));
+		outgoingQueue.Write (SVC_PlayerInfo(player));
 	}
+}
+
+void SV_SendPlayerStateHighPriority(client_t& client, player_t& player)
+{
+	SV_SendPlayerState(client.messenger->HighPriority(), client, player);
+}
+
+void SV_SendPlayerStateReliable(client_t& client, player_t& player)
+{
+	SV_SendPlayerState(client.messenger->Reliable(), client, player);
 }
 
 void SV_SpyPlayer(player_t& viewer, const odaproto::clc::Spy& msg)
@@ -3688,7 +3717,7 @@ void SV_SpyPlayer(player_t& viewer, const odaproto::clc::Spy& msg)
 		return;
 
 	viewer.spying = id;
-	SV_SendPlayerStateUpdate(&viewer.client, &other);
+	SV_SendPlayerStateHighPriority(viewer.client, other);
 }
 
 // When we break up the mobjs into 3 groups based on relative distance, there are two boundaries:
@@ -3734,9 +3763,18 @@ static SortedMobjPartitionsType SV_SortMobjsForPlayer(player_t& player, int part
 	{
 		if (thinker->IsKindOf(RUNTIME_CLASS(AActor)))
 		{
-			player.sortedMobjs.emplace_back(static_cast<AActor*>(thinker), 0);
+			auto* actor = static_cast<AActor*>(thinker);
+			if (player.requestedNetIdUpdates.contains(actor->netid))
+			{
+				player.onDemandMobjs.push_back(actor);
+			}
+			else
+			{
+				player.sortedMobjs.emplace_back(actor, 0);
+			}
 		}
 	}
+	player.requestedNetIdUpdates.clear();
 
 	// In testing a 22000 mobj firefight (No Time To Freeze map32) on a Ryzen 9800x3d,
 	// Windows 11, MSVC 2019, looking at JUST the core sort operation itself:
@@ -3768,8 +3806,8 @@ static SortedMobjPartitionsType SV_SortMobjsForPlayer(player_t& player, int part
 		// P_AproxDistance2 (~200 usec) when looking at 22k mobjs, and we don't need "real"
 		// distance - just comparable values that correlate with distance.
 
-		const int dx = playerMostSignificantX - (mobjInfo.actorPtr->x >> FRACBITS);
-		const int dy = playerMostSignificantY - (mobjInfo.actorPtr->y >> FRACBITS);
+		const int64_t dx = playerMostSignificantX - (mobjInfo.actorPtr->x >> FRACBITS);
+		const int64_t dy = playerMostSignificantY - (mobjInfo.actorPtr->y >> FRACBITS);
 		mobjInfo.distanceSquared = dx*dx + dy*dy;
 	}
 	auto distanceCompare = [](const auto& mo1, const auto& mo2) { return mo1.distanceSquared < mo2.distanceSquared; };
@@ -3870,7 +3908,7 @@ void SV_WriteCommandsForPlayer(player_t& player)
 	player_t& target = idplayer(player.spying);
 	if (validplayer(target) && &player != &target && P_CanSpy(player, target))
 	{
-		SV_SendPlayerStateUpdate(&(player.client), &target);
+		SV_SendPlayerStateHighPriority(player.client, target);
 	}
 
 	SV_UpdateConsolePlayer(player);
@@ -3889,25 +3927,48 @@ void SV_WriteCommandsForPlayer(player_t& player)
 	// Now that we've gotten through the basic "keep the game cycling" stuff, go through the
 	// additional mobj messages that can really blow out the bandwidth if we let them.
 
-	// Start with the mobjs that we already know the player is aware of and have on-demand equested
-	// updates due to things like state transitions, teleportations.
-	for (const auto& mobjPtr : player.mobjsToUpdate)
+	// Start with the mobjs that updates due to things like state transitions, teleportations.
+	if (player.ingame())
 	{
-		if (mobjPtr)    // Always double-check.  We otherwise don't know if it was somehow destroyed in the meantime.
+		for (const auto& [netid, mobjInfo] : s_armedMobjs)
 		{
-			auto message = SVC_UpdateMobjWithMode(*mobjPtr);
-			WriteMobjMessageToPlayer(message,
-			                         player,
-			                         mobjPtr->playersAware.Get(player.id),
-			                         TransportEnum::AUTO);
+			if (mobjInfo.mobjPtr and not mobjInfo.mobjPtr->WasDestroyed() and SV_IsPlayerAllowedToSee(player, mobjInfo.mobjPtr))
+			{
+				if (mobjInfo.isTeleport)
+				{
+					WriteMobjMessageToPlayer(SVC_TeleportMobj(*mobjInfo.mobjPtr),
+					                         player,
+					                         mobjInfo.mobjPtr->playersAware.Get(player.id),
+					                         TransportEnum::AUTO);
+				}
+				else
+				{
+					WriteMobjMessageToPlayer(SVC_UpdateMobj(*mobjInfo.mobjPtr),
+					                         player,
+					                         mobjInfo.mobjPtr->playersAware.Get(player.id),
+					                         TransportEnum::AUTO);
+				}
+			}
 		}
 	}
-	player.mobjsToUpdate.clear();
 
 	const bool throttleIsActive = player.client.messenger->GetReliableOverloadCount() > 1;
 
 	const size_t previousSortedMobjCount = player.sortedMobjs.size();
 	const auto sortedMobjPartitions = SV_SortMobjsForPlayer(player, player.client.messenger->GetReliableOverloadCount());
+
+	// Start off with the mobjs that the player specifically requested.
+	for (const auto& actor : player.onDemandMobjs)
+	{
+		// No need to check the actor pointer.  We add it to onDemandMobjs directly
+		// from the current thinker list.
+		auto message = SVC_UpdateMobj(*actor);
+		WriteMobjMessageToPlayer(message,
+		                         player,
+		                         AwarenessEnum::FULLY_AWARE,    // A single blip of awareness for this on-demand mobj!
+		                         TransportEnum::BEST_EFFORT);
+	}
+	player.onDemandMobjs.clear();
 
 	// We ultimately temporarily allow up to an additional MAX while tic-to-tic new Mobjs exceed MAX.
 	// Combined with the high-priority mobjsToSpawn queue being directly limited in SV_UpdateHiddenMobj,
@@ -3942,22 +4003,7 @@ void SV_WriteCommandsForPlayer(player_t& player)
 		{
 			// We're overbudget.  We don't even update awareness beyond this point so as to not load things on the queue
 			// that will be out-of-date by next tic anyway.
-			//
-			// The only thing we consider doing at this point is putting a specific mobj's update in the high-priority
-			// data on client demand, if there is such a demand.  Otherwise, we're done for this go-around.
-			if (player.requestedNetIdUpdate == 0)
-			{
-				break;
-			}
-		}
-
-		if (player.requestedNetIdUpdate == sortedMobjIter->actorPtr->netid)
-		{
-			// Now in this case we're okay with *potentially* going overbudget or behind-by-one tic,
-			// because the player has a mobj that's multiple seconds out of date.  Being a even little
-			// late is better than that.
-			player.client.messenger->Reliable().Write (SVC_UpdateMobjWithMode(*sortedMobjIter->actorPtr));
-			player.requestedNetIdUpdate = 0;
+			break;
 		}
 	}
 }
@@ -3976,17 +4022,21 @@ void SV_WriteCommands(void)
 	// worker threads can and eventually will corrupt another player's messenger.
 	for (player_t& player : players)
 	{
-		SV_WriteMonitoredInventoryChanges(player);
-		SV_ArmInventoryMonitors(player);
+		if (not (player.playerstate == PST_DISCONNECT or player.client.isFlushing))
+		{
+			SV_WriteMonitoredInventoryChanges(player);
+			SV_ArmInventoryMonitors(player);
+		}
 	}
 
 	// Palm off the job of writing the player messages onto the worker threads.
 	std::vector<std::future<void> > futures;
 
-	for (player_t& player : players)
+	for (auto& player : players)
 	{
 		// Players that are on their way out are serviced elsewhere.
-		if (player.playerstate != PST_DISCONNECT)
+		// Players that are flushing their messages just don't get any new messages.  We flush them below.
+		if (not (player.playerstate == PST_DISCONNECT or player.client.isFlushing))
 		{
 			std::packaged_task<void ()> task { [&player]()
 				{
@@ -3997,10 +4047,48 @@ void SV_WriteCommands(void)
 		}
 	}
 
+	// Now while the workers deal with writing messages to active clients, let's drive down the flushing
+	// clients to 0 unacked packets.
+
+	for (auto& player : players)
+	{
+		if (player.client.isFlushing and player.playerstate != PST_DISCONNECT)
+		{
+			if (player.client.messenger->GetPendingAckCount())
+			{
+				// Flushing clients get a longer period of time before they timeout.
+				player.client.messenger->SetCriticalSequenceTimeout(OdaMessenger::FLUSH_CRITICAL_SEQUENCE_TIMEOUT_IN_TICS);
+				if (player.client.messenger->CheckForCriticalTimeout(gametic))
+				{
+					PrintFmt(PRINT_WARNING, "Client at {} timed out during sync\n", NET_AdrToString(player.client.address));
+					SV_DropClientUngracefully(player, "timed out");
+				}
+				else
+				{
+					// Only send retransmissions until the unacked packet count goes down to 0.
+					OdaMessenger::Sender guard(*player.client.messenger, gametic, player.client.address);
+					guard.SendRetransmissions();
+				}
+			}
+			else
+			{
+				// We're back!  Send a full update to the client because who knows what they missed.
+				// The critical timeout will get reset in the packet-send phase.
+				player.client.isFlushing = false;
+				SV_ClientFullUpdate(player);
+			}
+		}
+	}
+
 	for (auto& future : futures)
 	{
 		future.wait();
 	}
+
+	// Now that we're done with writing out the messages into the player's messenger queues, clear
+	// out the bookkeeping data that we only needed until then.
+	s_armedMobjs.clear();
+
 }
 
 }
@@ -4020,28 +4108,30 @@ void SV_PlayerTriedToCheat(player_t &player)
 //
 int SV_CalculateNumTiccmds(player_t &player)
 {
-	if (!player.mo || player.cmdqueue.empty())
+	if (not player.mo or player.cmdqueue.empty())
 		return 0;
 
 	static const size_t maximum_queue_size = TICRATE / 4;
 
-	if (!sv_ticbuffer || player.spectator || player.playerstate == PST_DEAD)
+	if (not sv_ticbuffer or player.spectator or player.playerstate == PST_DEAD)
 	{
 		// Process all queued ticcmds.
 		return maximum_queue_size;
 	}
-	if (player.mo->momx == 0 && player.mo->momy == 0 && player.mo->momz == 0)
+	if (player.mo->momx == 0 and player.mo->momy == 0 and player.mo->momz == 0)
 	{
 		// Player is not moving
 		return 2;
 	}
-	if (player.cmdqueue.size() > 2 && gametic % 2*TICRATE == player.id % 2*TICRATE)
+
+	if (player.cmdqueue.size() > 2 and gametic % (2*TICRATE) == player.id % (2*TICRATE))
 	{
 		// Process an extra ticcmd once every 2 seconds to reduce the
 		// queue size. Use player id to stagger the timing to prevent everyone
 		// from running an extra ticcmd at the same time.
 		return 2;
 	}
+
 	if (player.cmdqueue.size() > maximum_queue_size)
 	{
 		// The player experienced a large latency spike so try to catch up by
@@ -4213,20 +4303,60 @@ void SV_JoinPlayer(player_t& player, bool silent)
 	// Figure out which team the player should be assigned to.
 	if (G_IsTeamGame())
 	{
-		bool invalidteam = player.userinfo.team >= sv_teamsinplay;
-		bool toomanyplayers =
-		    sv_maxplayersperteam &&
-		    P_NumPlayersOnTeam(player.userinfo.team) >= sv_maxplayersperteam;
-		if (invalidteam || toomanyplayers)
+		EXTERN_CVAR(sv_shuffleteams)
+		if (sv_shuffleteams)
 		{
-			// If this check fails, our "CanJoin" function didn't do a good-enough
-			// job of scoping out a potential team.
-			team_t newteam = SV_GoodTeam();
-			if (newteam == TEAM_NONE)
-				return;
+			// assign player to the team with the fewest players
+			// choose randomly if multiple teams are tied for minimum
+			size_t min = std::numeric_limits<size_t>::max();
+			team_t minteam = TEAM_NONE;
+			int mincount = 0;
+			for (int i = 0; i < sv_teamsinplay.asInt(); i++)
+			{
+				const size_t numplayers = P_NumPlayersOnTeam(static_cast<team_t>(i));
+				if (numplayers < min)
+				{
+					min = numplayers;
+					minteam = static_cast<team_t>(i);
+					mincount = 1;
+				}
+				else if (numplayers == min)
+				{
+					mincount++;
+					if (M_Random() % mincount == 0)
+						minteam = static_cast<team_t>(i);
+				}
+			}
 
-			SV_ForceSetTeam(player, newteam);
-			SV_CheckTeam(player);
+			if (minteam != TEAM_NONE)
+			{
+				// no need to check SV_GoodTeam, since we know that all other teams
+				// are also at max players if the one with the least players is
+				if (sv_maxplayersperteam and
+				    P_NumPlayersOnTeam(minteam) >= static_cast<size_t>(sv_maxplayersperteam.asInt()))
+					return;
+
+				SV_ForceSetTeam(player, minteam);
+				SV_CheckTeam(player);
+			}
+		}
+		else
+		{
+			const bool invalidteam = player.userinfo.team >= sv_teamsinplay;
+			const bool toomanyplayers =
+			    sv_maxplayersperteam and
+			    P_NumPlayersOnTeam(player.userinfo.team) >= sv_maxplayersperteam;
+			if (invalidteam or toomanyplayers)
+			{
+				// If this check fails, our "CanJoin" function didn't do a good-enough
+				// job of scoping out a potential team.
+				const team_t newteam = SV_GoodTeam();
+				if (newteam == TEAM_NONE)
+					return;
+
+				SV_ForceSetTeam(player, newteam);
+				SV_CheckTeam(player);
+			}
 		}
 	}
 
@@ -4491,7 +4621,7 @@ static void ReadyCmd(player_t &player)
  */
 void MOTDCmd(player_t& player)
 {
-	SV_MidPrint(sv_motd.cstring(), &player, 6);
+	SV_MidPrint(sv_motd.str(), &player, MOTD_SECS);
 }
 
 /**
@@ -4546,7 +4676,7 @@ void SV_RConPassword (player_t& player, const std::string& challenge)
 {
 	client_t *cl = &player.client;
 
-	const std::string password = rcon_password.cstring();
+	const std::string& password = rcon_password.str();
 
 	// Don't display login messages again if the client is already logged in
 	if (cl->allow_rcon)
@@ -4596,7 +4726,7 @@ void SV_Cheat(player_t &player, const odaproto::clc::Cheat& msg)
 		{
 			for (Players::iterator it = players.begin(); it != players.end(); ++it)
 			{
-				SV_SendPlayerStateUpdate(&it->client, &player);
+				SV_SendPlayerStateReliable(it->client, player);
 			}
 		}
 	}
@@ -4610,7 +4740,7 @@ void SV_CheatGive(player_t &player, const odaproto::clc::CheatGive& msg)
 
 		for (Players::iterator it = players.begin(); it != players.end(); ++it)
 		{
-			SV_SendPlayerStateUpdate(&it->client, &player);
+			SV_SendPlayerStateReliable(it->client, player);
 		}
 
 	}
@@ -4655,7 +4785,10 @@ void SV_HandlePlayerInput(odaproto::clc::PlayerInput& msg, player_t &player)
 
 void SV_SendRequestedMobjUpdate(player_t& player, const odaproto::clc::SendMobjUpdate& msg)
 {
-    player.requestedNetIdUpdate = msg.netid();
+	for (const uint32_t id : msg.netid())
+	{
+		player.requestedNetIdUpdates.insert(id);
+	}
 }
 
 //
@@ -5241,6 +5374,8 @@ void SV_RunTics()
 		}
 		else
 		{
+			// Unlatch just in case there's any pending changes
+			cvar_t::UnlatchCVars();
 			// [AM] Make a copy of mapname for safety's sake.
 			OLumpName mapname = ::level.mapname;
 			G_InitNew(mapname);
@@ -5806,30 +5941,69 @@ void SV_ACSExecuteSpecial(byte special, const AActor* activator, const char* pri
 	}
 }
 
-void SV_UpdateShareKeys(player_t& player)
+void SV_UpdateShareKeys(std::optional<uint32_t> optionalPickupPlayerId)
 {
-	// Player needs to be valid.
-	if (!validplayer(player))
-		return;
+	static std::vector<uint32_t> s_playerIds;
 
-	// Disallow to spectators
-	if (player.spectator)
-		return;
+	s_playerIds.reserve(players.size());
+	s_playerIds.clear();
 
-	// Don't send to dead players... Yet, since they'll get it upon respawning
-	if (player.health <= 0)
-		return;
+	player_t* pickupPlayer = nullptr;
 
-	// Update their keys informations
-	for (int i = 0; i < NUMCARDS; i++) {
-		player.cards[i] = keysfound[i];
+	// First pass, build the collection of IDs of players getting the cards.
+	for (auto& player : players)
+	{
+		// Player needs to be valid to get a card.
+		if (not validplayer(player))
+			continue;
+
+		// Spectators don't get cards.
+		if (player.spectator)
+			continue;
+
+		// Dead players don't get cards... Yet, since they'll get it upon respawning.
+		if (player.health <= 0)
+			continue;
+
+		// If we have a pickup player, exclude them initially so that we can send them a ShareKeys that
+		// does NOT list them as a cardholder.  This is because we know we're following up this message
+		// with a TouchSpecial that will take them through the soup-to-nuts of the clientside pickup.
+		if (optionalPickupPlayerId and player.id == * optionalPickupPlayerId)
+		{
+			pickupPlayer = &player;
+			continue;
+		}
+
+		player.cards = keysfound;
+		s_playerIds.push_back(player.id);
 	}
 
-	// Refresh that new data to the client
-	SV_SendPlayerInfo(player);
+	// If we have a pickup player, we also have a collection of IDs that has everyone but them in it.
+	// Send that to them.
+	if (pickupPlayer)
+	{
+		pickupPlayer->client.messenger->Reliable().Write(SVC_ShareKeys(s_playerIds, keysfound));
+
+		// Now add them to the collection of players with the card, we'll be sending that to everyone else.
+		s_playerIds.push_back(pickupPlayer->id);
+	}
+
+	// Finally, send the complete picture to everyone else.
+	const auto msg = SVC_ShareKeys(s_playerIds, keysfound);
+	for (auto& player : players)
+	{
+		if (not player.ingame())
+			continue;
+
+		// We already sent the pickupPlayer's message.
+		if (&player == pickupPlayer)
+			continue;
+
+		player.client.messenger->Reliable().Write(msg);
+	}
 }
 
-void SV_ShareKeys(card_t card, const player_t &player)
+void SV_PickupShareableKey(card_t card, const player_t& player)
 {
 	// Add it to the KeysCheck array
 	keysfound[card] = true;
@@ -5869,12 +6043,9 @@ void SV_ShareKeys(card_t card, const player_t &player)
 		SV_BroadcastPrintFmt("{} found a key!\n", player.userinfo.netname);
 	}
 
-	// Refresh the inventory to everyone
-	// ToDo: If we're the player who picked it, don't refresh our own inventory
-	for (Players::iterator it = players.begin(); it != players.end(); ++it)
-	{
-		SV_UpdateShareKeys(*it);
-	}
-}
+	// Refresh the inventory to everyone, but don't let the player who did the pickup do a
+	// premature inventory rollback on themselves.  We want them to get the subsequent
+	// TouchSpecial and do the pickup for real.
 
-VERSION_CONTROL (sv_main_cpp, "$Id$")
+	SV_UpdateShareKeys(player.id);
+}
